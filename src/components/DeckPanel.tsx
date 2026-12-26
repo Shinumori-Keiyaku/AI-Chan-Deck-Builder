@@ -1,14 +1,10 @@
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronRight,
-  ClipboardList,
-  Layers,
-  Trash2,
-} from 'lucide-react';
+import { ChevronRight, ClipboardList, Dices, Layers, Trash2, Upload } from 'lucide-react';
+import { useState } from 'react';
 import type { Card } from '../types';
 import type { DeckCardEntry } from '../hooks/useDeck';
-import { pluralize, titleCase } from '../lib/format';
+import { titleCase } from '../lib/format';
+import { COST_BUCKETS, costBucketIndex } from '../lib/deckStats';
+import { TestDrawDialog } from './TestDrawDialog';
 import { DeckRow } from './DeckRow';
 
 interface DeckPanelProps {
@@ -20,6 +16,7 @@ interface DeckPanelProps {
   onRemove: (card: Card) => void;
   onClear: () => void;
   onOpenCode: () => void;
+  onOpenImport: () => void;
   onOpenCard: (card: Card) => void;
   onSwitchToDeck: () => void;
 }
@@ -29,18 +26,24 @@ const MAX_DECK_SIZE = 40;
 export function DeckPanel({
   entries,
   total,
-  unique,
   onIncrement,
   onDecrement,
   onRemove,
   onClear,
   onOpenCode,
+  onOpenImport,
   onOpenCard,
   onSwitchToDeck,
 }: DeckPanelProps) {
   const progress = Math.min(100, (total / MAX_DECK_SIZE) * 100);
   const overLimit = total > MAX_DECK_SIZE;
   const complete = total === MAX_DECK_SIZE;
+  const [testDrawOpen, setTestDrawOpen] = useState(false);
+
+  const costTotals = COST_BUCKETS.map(() => 0);
+  for (const entry of entries) {
+    costTotals[costBucketIndex(entry.card)] += entry.count;
+  }
 
   const TYPE_ORDER = ['unit', 'building', 'support', 'field'];
   const typeTotals = new Map<string, number>();
@@ -62,33 +65,36 @@ export function DeckPanel({
             <span> / {MAX_DECK_SIZE}</span>
           </h2>
         </div>
-        <div className="deck-panel-counts">
-          <span>{pluralize(unique, 'unique card')}</span>
-          <span>max 3 copies</span>
-        </div>
+        <button
+          type="button"
+          className="ghost-button test-draw-button"
+          onClick={() => setTestDrawOpen(true)}
+          disabled={total === 0}
+          title="Draw a random 5-card hand from this deck"
+        >
+          <Dices size={15} />
+          Test Draw
+        </button>
       </div>
 
       <div className={`deck-progress ${overLimit ? 'is-over' : complete ? 'is-complete' : ''}`}>
         <div className="deck-progress-bar" style={{ width: `${progress}%` }} />
       </div>
 
-      <div className={`deck-status ${overLimit ? 'is-warning' : complete ? 'is-complete' : ''}`}>
-        {overLimit ? (
-          <>
-            <AlertTriangle size={14} />
-            <span>{total - MAX_DECK_SIZE} cards over the standard limit</span>
-          </>
-        ) : complete ? (
-          <>
-            <CheckCircle2 size={14} />
-            <span>Deck complete — ready to forge a code</span>
-          </>
-        ) : (
-          <>
-            <Layers size={14} />
-            <span>{MAX_DECK_SIZE - total} slots remaining</span>
-          </>
-        )}
+      <div className="deck-cost-curve" aria-label="Cards by mana cost">
+        {COST_BUCKETS.map((label, index) => {
+          const count = costTotals[index];
+          const percent = total > 0 ? Math.min(100, (count / total) * 100) : 0;
+          return (
+            <div key={label} className="deck-cost-col" title={`${count} of ${total} cards (${Math.round(percent)}%)`}>
+              <strong>{count}</strong>
+              <div className="deck-cost-track">
+                <div className="deck-cost-fill" style={{ height: `${percent}%` }} />
+              </div>
+              <span>{label}</span>
+            </div>
+          );
+        })}
       </div>
 
       <div className="deck-type-counts" aria-label="Cards by type">
@@ -104,6 +110,15 @@ export function DeckPanel({
         <button type="button" className="primary-button" onClick={onOpenCode} disabled={total === 0}>
           <ClipboardList size={15} />
           Deck code
+        </button>
+        <button
+          type="button"
+          className="ghost-button import-ghost"
+          onClick={onOpenImport}
+          title="Import a deck code"
+        >
+          <Upload size={15} />
+          Import
         </button>
         <button
           type="button"
@@ -143,6 +158,7 @@ export function DeckPanel({
         Open full deck view
         <ChevronRight size={15} />
       </button>
+      {testDrawOpen && <TestDrawDialog entries={entries} onClose={() => setTestDrawOpen(false)} />}
     </aside>
   );
 }

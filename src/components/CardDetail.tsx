@@ -55,7 +55,7 @@ export function CardDetail({
 
         <div className="card-detail-layout">
           <div className="card-detail-art-column">
-            <CardArt card={card} className="card-detail-art" eager />
+            <CardArt card={card} className="card-detail-art" eager full />
           </div>
 
           <div className="card-detail-content">

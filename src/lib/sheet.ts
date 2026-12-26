@@ -164,6 +164,9 @@ function fetchGvizRange(range: string, signal: AbortSignal): Promise<GvizRespons
       tqx: `responseHandler:${callbackName}`,
       sheet: SHEET_TAB,
       range,
+      // JSONP is loaded through a <script> tag, so add a cache-buster to make
+      // sure the P1 check and the N:P download always see the current sheet.
+      _: String(Date.now()),
     });
     script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?${params.toString()}`;
     script.async = true;

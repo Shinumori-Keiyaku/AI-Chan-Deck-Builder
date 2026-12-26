@@ -31,5 +31,12 @@ export type SortKey = 'id' | 'name' | 'group' | 'type';
 export type SortDirection = 'asc' | 'desc';
 export type SyncStatus = 'checking' | 'updating' | 'ready' | 'offline' | 'error';
 export type TabKey = 'builder' | 'tokens' | 'deck';
-export type StatKey = 'hp' | 'atk' | 'cost' | 'gold';
-export type StatCompare = 'gt' | 'lt';
+
+export type FilterField = 'type' | 'group' | 'cost' | 'regular' | 'gold' | 'atk' | 'hp';
+export type FilterOperator = '=' | '<' | '<=' | '>' | '>=';
+
+export interface CardFilter {
+  field: FilterField;
+  operator: FilterOperator;
+  value: string;
+}

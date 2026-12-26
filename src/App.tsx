@@ -10,16 +10,16 @@ import {
 import { ArrowUpRight, Layers, SearchX, Sparkles } from 'lucide-react';
 import type {
   Card,
+  CardFilter,
   SortDirection,
   SortKey,
-  StatCompare,
-  StatKey,
   TabKey,
 } from './types';
 import { API_KEY, buildNameIndex, formatVersionLabel, searchTextForCard } from './lib/sheet';
+import { areFiltersEqual, compileCardFilters } from './lib/cardFilters';
 import { relativeTime } from './lib/format';
 import { useSheetData } from './hooks/useSheetData';
-import { useDeck } from './hooks/useDeck';
+import { useDeck, type DeckCardEntry } from './hooks/useDeck';
 import { Header } from './components/Header';
 import { Toolbar } from './components/Toolbar';
 import { CardTile } from './components/CardTile';
@@ -42,25 +42,82 @@ function typeRank(type: string): number {
   return index === -1 ? TYPE_ORDER.length : index;
 }
 
+interface FilterOptions {
+  query: string;
+  filters: CardFilter[];
+  sort: SortKey;
+  direction: SortDirection;
+}
+
+// Intl.Collator is far cheaper than String#localeCompare when sorting
+// thousands of cards (localeCompare builds a collator on every call).
+const collator = new Intl.Collator();
+
+function filterAndSortCards(
+  source: Card[],
+  searchIndex: Map<number, string>,
+  { query, filters, sort, direction }: FilterOptions,
+): Card[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  const matchesFilters = compileCardFilters(filters);
+
+  const matched = source.filter((card) => {
+    if (!matchesFilters(card)) return false;
+    if (normalizedQuery && !searchIndex.get(card.id)?.includes(normalizedQuery)) return false;
+    return true;
+  });
+
+  matched.sort((a, b) => {
+    let comparison = 0;
+    switch (sort) {
+      case 'name':
+        comparison = collator.compare(a.name, b.name);
+        break;
+      case 'group':
+        comparison = collator.compare(a.group, b.group);
+        break;
+      case 'type':
+        comparison = typeRank(a.type) - typeRank(b.type) || collator.compare(a.type, b.type);
+        break;
+      default:
+        comparison = a.id - b.id;
+    }
+    if (comparison === 0) comparison = a.id - b.id;
+    return direction === 'asc' ? comparison : -comparison;
+  });
+
+  return matched;
+}
+
 export default function App() {
   const { data, status, error, lastChecked, updateNotice, refresh } = useSheetData();
   const cards = useMemo(() => data?.cards ?? [], [data]);
   const tokens = useMemo(() => data?.tokens ?? [], [data]);
   const deck = useDeck(cards);
+  const { addCard, decrement, removeCard, clearDeck, replaceDeck, getCount } = deck;
 
   const [tab, setTab] = useState<TabKey>('builder');
   const [query, setQuery] = useState('');
-  const deferredQuery = useDeferredValue(query);
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [groupFilter, setGroupFilter] = useState('all');
-  const [statKey, setStatKey] = useState<StatKey | 'all'>('all');
-  const [statCompare, setStatCompare] = useState<StatCompare>('gt');
-  const [statValue, setStatValue] = useState('');
+  const [filters, setFilters] = useState<CardFilter[]>([]);
   const [sort, setSort] = useState<SortKey>('id');
   const [direction, setDirection] = useState<SortDirection>('asc');
+  // The toolbar controls update immediately; the (expensive) grid re-render
+  // follows from deferred copies so typing / clicking is never blocked by it.
+  const deferredQuery = useDeferredValue(query);
+  const deferredFilters = useDeferredValue(filters);
+  const deferredSort = useDeferredValue(sort);
+  const deferredDirection = useDeferredValue(direction);
+  const gridIsStale =
+    deferredQuery !== query ||
+    deferredFilters !== filters ||
+    deferredSort !== sort ||
+    deferredDirection !== direction;
+  // Tab buttons highlight immediately; the (heavy) page content follows in a
+  // time-sliced render so switching tabs never blocks the click.
+  const contentTab = useDeferredValue(tab);
   const [gridColumns, setGridColumns] = useState(5);
   const [selection, setSelection] = useState<{ current: string; root: string } | null>(null);
-  const [codeOpen, setCodeOpen] = useState(false);
+  const [codeMode, setCodeMode] = useState<'generate' | 'import' | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimer = useRef<number | null>(null);
 
@@ -75,100 +132,71 @@ export default function App() {
     [cards],
   );
 
-  const types = useMemo(() => {
-    const unique = new Set(cards.map((card) => card.type));
-    return [...unique].sort((a, b) => {
-      const rank = typeRank(a) - typeRank(b);
-      return rank !== 0 ? rank : a.localeCompare(b);
-    });
-  }, [cards]);
-
   const groups = useMemo(
-    () => [...new Set(cards.map((card) => card.group))].sort((a, b) => a.localeCompare(b)),
+    () => [...new Set(cards.map((card) => card.group))].sort((a, b) => collator.compare(a, b)),
     [cards],
   );
 
-  const typeCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const card of cards) {
-      counts[card.type] = (counts[card.type] ?? 0) + 1;
-    }
-    return counts;
-  }, [cards]);
+  const filteredCards = useMemo(
+    () =>
+      filterAndSortCards(cards, searchIndex, {
+        query: deferredQuery,
+        filters: deferredFilters,
+        sort: deferredSort,
+        direction: deferredDirection,
+      }),
+    [cards, deferredQuery, deferredDirection, deferredFilters, searchIndex, deferredSort],
+  );
 
-  const filteredCards = useMemo(() => {
-    const normalizedQuery = deferredQuery.trim().toLowerCase();
-    const numericStat = Number(statValue);
-    const statActive = statKey !== 'all' && statValue.trim() !== '' && Number.isFinite(numericStat);
+  // Token + deck filtering only runs while their tab is active, to keep the
+  // builder interaction snappy when the filters are not in use elsewhere.
+  const tokenSearchIndex = useMemo(
+    () =>
+      contentTab === 'tokens'
+        ? new Map(tokens.map((card) => [card.id, searchTextForCard(card)]))
+        : new Map<number, string>(),
+    [contentTab, tokens],
+  );
 
-    const result = cards.filter((card) => {
-      if (typeFilter !== 'all' && card.type !== typeFilter) return false;
-      if (groupFilter !== 'all' && card.group !== groupFilter) return false;
-      if (normalizedQuery && !searchIndex.get(card.id)?.includes(normalizedQuery)) return false;
-      if (statActive) {
-        const cardStat =
-          statKey === 'hp'
-            ? card.hp
-            : statKey === 'atk'
-              ? card.atk
-              : statKey === 'cost'
-                ? card.normalCost
-                : card.goldCost;
-        if (statCompare === 'gt' ? cardStat <= numericStat : cardStat >= numericStat) return false;
-      }
-      return true;
+  const filteredTokens = useMemo(() => {
+    if (contentTab !== 'tokens') return tokens;
+    return filterAndSortCards(tokens, tokenSearchIndex, {
+      query: deferredQuery,
+      filters: deferredFilters,
+      sort: deferredSort,
+      direction: deferredDirection,
     });
+  }, [contentTab, tokens, tokenSearchIndex, deferredQuery, deferredDirection, deferredFilters, deferredSort]);
 
-    result.sort((a, b) => {
-      let comparison = 0;
-      switch (sort) {
-        case 'name':
-          comparison = a.name.localeCompare(b.name);
-          break;
-        case 'group':
-          comparison = a.group.localeCompare(b.group);
-          break;
-        case 'type':
-          comparison = typeRank(a.type) - typeRank(b.type) || a.type.localeCompare(b.type);
-          break;
-        default:
-          comparison = a.id - b.id;
-      }
-      if (comparison === 0) comparison = a.id - b.id;
-      return direction === 'asc' ? comparison : -comparison;
-    });
-
-    return result;
-  }, [
-    cards,
-    deferredQuery,
-    direction,
-    groupFilter,
-    searchIndex,
-    sort,
-    statCompare,
-    statKey,
-    statValue,
-    typeFilter,
-  ]);
+  // The virtual deck summary always shows every card in the deck; the toolbar
+  // search and filters only apply to the builder and token grids. Sorting is
+  // still honoured so the summary can be rearranged.
+  const deckEntries = useMemo<DeckCardEntry[]>(() => {
+    const byId = new Map(deck.deckCards.map((entry) => [entry.card.id, entry]));
+    return filterAndSortCards(
+      deck.deckCards.map((entry) => entry.card),
+      new Map<number, string>(),
+      { query: '', filters: [], sort, direction },
+    )
+      .map((card) => byId.get(card.id))
+      .filter((entry): entry is DeckCardEntry => entry !== undefined);
+  }, [deck.deckCards, sort, direction]);
 
   const selectedCard = selection ? allCardsByKey.get(selection.current) ?? null : null;
   const canGoBack = Boolean(selection && selection.current !== selection.root);
   const gridStyle = { '--card-columns': gridColumns } as CSSProperties;
 
-  useEffect(() => {
-    if (typeFilter !== 'all' && !types.includes(typeFilter)) setTypeFilter('all');
-  }, [typeFilter, types]);
-
-  useEffect(() => {
-    if (groupFilter !== 'all' && !groups.includes(groupFilter)) setGroupFilter('all');
-  }, [groupFilter, groups]);
+  const showToast = useCallback((message: string, tone: ToastMessage['tone'] = 'info') => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    setToast({ id: Date.now(), message, tone });
+    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
+  }, []);
 
   useEffect(() => {
     if (updateNotice) {
       showToast(updateNotice, 'success');
     }
-  }, [updateNotice]);
+  }, [updateNotice, showToast]);
 
   useEffect(() => {
     return () => {
@@ -195,12 +223,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  function showToast(message: string, tone: ToastMessage['tone'] = 'info') {
-    if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    setToast({ id: Date.now(), message, tone });
-    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
-  }
-
   const openCard = useCallback((card: Card) => {
     const key = cardKey(card);
     setSelection({ current: key, root: key });
@@ -218,30 +240,33 @@ export default function App() {
     setSelection((previous) => (previous ? { ...previous, current: previous.root } : previous));
   }, []);
 
+  // `addCard`/`decrement` are referentially stable, so handleAdd is too and the
+  // memoized CardTiles only re-render when their own count changes.
   const handleAdd = useCallback(
     (card: Card) => {
-      const result = deck.addCard(card);
+      const result = addCard(card);
       if (!result.ok) {
         if (result.message) showToast(result.message, 'warning');
         return;
       }
-      if (deck.total + 1 === MAX_DECK_SIZE) {
+      if (result.total === MAX_DECK_SIZE) {
         showToast('Deck reached 40 cards.', 'success');
       }
     },
-    [deck],
+    [addCard, showToast],
   );
 
+  const deckTotal = deck.total;
   const handleClear = useCallback(() => {
-    if (deck.total === 0) return;
+    if (deckTotal === 0) return;
     if (!window.confirm('Clear every card from the current deck?')) return;
-    deck.clearDeck();
+    clearDeck();
     showToast('Deck cleared.', 'info');
-  }, [deck]);
+  }, [clearDeck, deckTotal, showToast]);
 
   const handleImport = useCallback(
     (nextCounts: Record<number, number>, warnings: string[]) => {
-      deck.replaceDeck(nextCounts);
+      replaceDeck(nextCounts);
       const importedTotal = Object.values(nextCounts).reduce((sum, count) => sum + count, 0);
       if (warnings.length > 0) {
         showToast(warnings[0], 'warning');
@@ -249,19 +274,74 @@ export default function App() {
         showToast(`Loaded ${importedTotal} cards from the deck code.`, 'success');
       }
     },
-    [deck],
+    [replaceDeck, showToast],
   );
 
   const resetFilters = useCallback(() => {
     setQuery('');
-    setTypeFilter('all');
-    setGroupFilter('all');
-    setStatKey('all');
-    setStatCompare('gt');
-    setStatValue('');
+    setFilters([]);
     setSort('id');
     setDirection('asc');
   }, []);
+
+  const addFilter = useCallback((filter: CardFilter) => {
+    setFilters((previous) =>
+      previous.some((existing) => areFiltersEqual(existing, filter))
+        ? previous
+        : [...previous, filter],
+    );
+  }, []);
+
+  const removeFilter = useCallback((index: number) => {
+    setFilters((previous) => previous.filter((_, filterIndex) => filterIndex !== index));
+  }, []);
+
+  const setFieldFilter = useCallback((field: 'type' | 'group', value: string) => {
+    setFilters((previous) => {
+      const others = previous.filter((existing) => existing.field !== field);
+      if (!value) return others;
+      const next: CardFilter = { field, operator: '=', value };
+      return [...others, next];
+    });
+  }, []);
+
+  const clearFilters = useCallback(() => setFilters([]), []);
+
+  // The filter bar lives in the header and drives whichever section is active:
+  // builder cards, tokens, or the deck. Types/groups therefore follow the active
+  // tab so the picker offers values that exist on every page.
+  const deckSourceCards = useMemo(
+    () => deck.deckCards.map((entry) => entry.card),
+    [deck.deckCards],
+  );
+  const activeSourceCards = useMemo(
+    () => (tab === 'tokens' ? tokens : tab === 'deck' ? deckSourceCards : cards),
+    [tab, tokens, deckSourceCards, cards],
+  );
+  const activeTypes = useMemo(() => {
+    const unique = new Set(activeSourceCards.map((card) => card.type));
+    return [...unique].sort((a, b) => {
+      const rank = typeRank(a) - typeRank(b);
+      return rank !== 0 ? rank : a.localeCompare(b);
+    });
+  }, [activeSourceCards]);
+  const activeGroups = useMemo(
+    () =>
+      [...new Set(activeSourceCards.map((card) => card.group))].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    [activeSourceCards],
+  );
+
+  const resultCount =
+    tab === 'tokens'
+      ? filteredTokens.length
+      : tab === 'deck'
+        ? deck.unique
+        : filteredCards.length;
+  const totalCount =
+    tab === 'tokens' ? tokens.length : tab === 'deck' ? deck.unique : cards.length;
+  const toolbarNoun = tab === 'tokens' ? 'token' : 'card';
 
   const hasData = Boolean(data);
 
@@ -277,9 +357,36 @@ export default function App() {
         cardCount={cards.length}
         tokenCount={tokens.length}
         error={error}
-        searchQuery={query}
-        onSearchChange={setQuery}
         onRefresh={() => void refresh()}
+        onOpenImport={() => setCodeMode('import')}
+        columns={gridColumns}
+        onColumnsChange={setGridColumns}
+        showColumns={tab !== 'deck'}
+        toolbar={
+          // The deck tab always shows every card in the deck, so the search and
+          // filter bar would be misleading there.
+          tab === 'deck' ? undefined : (
+            <Toolbar
+              query={query}
+              onSearchChange={setQuery}
+              filters={filters}
+              onAddFilter={addFilter}
+              onFieldFilterChange={setFieldFilter}
+              onRemoveFilter={removeFilter}
+              onClearFilters={clearFilters}
+              sort={sort}
+              onSortChange={setSort}
+              direction={direction}
+              onDirectionChange={setDirection}
+              types={activeTypes}
+              groups={activeGroups}
+              resultCount={resultCount}
+              totalCount={totalCount}
+              itemNoun={toolbarNoun}
+              onReset={resetFilters}
+            />
+          )
+        }
       />
 
       {!hasData && status === 'error' ? (
@@ -298,33 +405,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="app-container builder-page" hidden={tab !== 'builder'}>
-            <Toolbar
-              query={query}
-              typeFilter={typeFilter}
-              onTypeFilterChange={setTypeFilter}
-              groupFilter={groupFilter}
-              onGroupFilterChange={setGroupFilter}
-              statKey={statKey}
-              onStatKeyChange={setStatKey}
-              statCompare={statCompare}
-              onStatCompareChange={setStatCompare}
-              statValue={statValue}
-              onStatValueChange={setStatValue}
-              sort={sort}
-              onSortChange={setSort}
-              direction={direction}
-              onDirectionChange={setDirection}
-              columns={gridColumns}
-              onColumnsChange={setGridColumns}
-              types={types}
-              groups={groups}
-              typeCounts={typeCounts}
-              resultCount={filteredCards.length}
-              totalCount={cards.length}
-              onReset={resetFilters}
-            />
-
+          <main className="app-container builder-page" hidden={contentTab !== 'builder'}>
               <div className="builder-layout">
                 <section className="card-browser" aria-label="Card archive">
                   {filteredCards.length === 0 ? (
@@ -339,15 +420,15 @@ export default function App() {
                       </button>
                     </div>
                   ) : (
-                    <div className="card-grid" style={gridStyle}>
+                    <div className={gridIsStale ? 'card-grid is-stale' : 'card-grid'} style={gridStyle}>
                       {filteredCards.map((card) => (
                         <CardTile
                           key={card.id}
                           card={card}
-                          count={deck.getCount(card.id)}
+                          count={getCount(card.id)}
                           onOpen={openCard}
                           onAdd={handleAdd}
-                          onDecrement={deck.decrement}
+                          onDecrement={decrement}
                         />
                       ))}
                     </div>
@@ -359,17 +440,18 @@ export default function App() {
                   total={deck.total}
                   unique={deck.unique}
                   onIncrement={handleAdd}
-                  onDecrement={deck.decrement}
-                  onRemove={deck.removeCard}
+                  onDecrement={decrement}
+                  onRemove={removeCard}
                   onClear={handleClear}
-                  onOpenCode={() => setCodeOpen(true)}
+                  onOpenCode={() => setCodeMode('generate')}
+                  onOpenImport={() => setCodeMode('import')}
                   onOpenCard={openCard}
                   onSwitchToDeck={() => setTab('deck')}
                 />
               </div>
             </main>
 
-            <main className="app-container token-page" hidden={tab !== 'tokens'}>
+            {contentTab === 'tokens' && (<main className="app-container token-page">
               <section className="token-heading">
                 <div>
                   <span className="eyebrow">Token archive</span>
@@ -377,7 +459,7 @@ export default function App() {
                   <p>Tokens are created by effects and cannot be added to a deck.</p>
                 </div>
                 <span className="token-total">
-                  {tokens.length} {tokens.length === 1 ? 'token' : 'tokens'}
+                  {filteredTokens.length} {filteredTokens.length === 1 ? 'token' : 'tokens'}
                 </span>
               </section>
 
@@ -389,37 +471,48 @@ export default function App() {
                   <h2>No tokens found</h2>
                   <p>The card database does not contain any token cards yet.</p>
                 </div>
+              ) : filteredTokens.length === 0 ? (
+                <div className="cards-empty">
+                  <div className="empty-icon large">
+                    <SearchX size={28} />
+                  </div>
+                  <h2>No tokens match</h2>
+                  <p>Try a different name, effect, group, or card type.</p>
+                  <button type="button" className="ghost-button" onClick={resetFilters}>
+                    Clear all filters
+                  </button>
+                </div>
               ) : (
                 <div className="card-grid token-grid" style={gridStyle}>
-                  {tokens.map((card) => (
+                  {filteredTokens.map((card) => (
                     <CardTile
                       key={cardKey(card)}
                       card={card}
                       count={0}
                       onOpen={openCard}
                       onAdd={handleAdd}
-                      onDecrement={deck.decrement}
+                      onDecrement={decrement}
                     />
                   ))}
                 </div>
               )}
-            </main>
+            </main>)}
 
-            <main className="app-container deck-page" hidden={tab !== 'deck'}>
+            {contentTab === 'deck' && (<main className="app-container deck-page">
               <DeckView
-                entries={deck.deckCards}
+                entries={deckEntries}
                 total={deck.total}
                 unique={deck.unique}
                 typeCounts={deck.typeCounts}
                 onBackToBuilder={() => setTab('builder')}
-                onOpenCode={() => setCodeOpen(true)}
+                onOpenCode={() => setCodeMode('generate')}
+                onOpenImport={() => setCodeMode('import')}
                 onClear={handleClear}
                 onIncrement={handleAdd}
-                onDecrement={deck.decrement}
-                onRemove={deck.removeCard}
+                onDecrement={decrement}
                 onOpenCard={openCard}
               />
-            </main>
+            </main>)}
 
             <footer className="app-footer app-container">
             <span>
@@ -472,11 +565,12 @@ export default function App() {
         />
       )}
 
-      {codeOpen && (
+      {codeMode && (
         <DeckCodeDialog
           cards={cards}
           counts={deck.counts}
-          onClose={() => setCodeOpen(false)}
+          initialMode={codeMode}
+          onClose={() => setCodeMode(null)}
           onImport={handleImport}
         />
       )}

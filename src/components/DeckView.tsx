@@ -5,11 +5,12 @@ import {
   ClipboardList,
   Layers,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import type { Card } from '../types';
 import type { DeckCardEntry } from '../hooks/useDeck';
-import { pluralize, titleCase } from '../lib/format';
-import { DeckRow } from './DeckRow';
+import { titleCase } from '../lib/format';
+import { DeckStack } from './DeckStack';
 
 interface DeckViewProps {
   entries: DeckCardEntry[];
@@ -18,15 +19,14 @@ interface DeckViewProps {
   typeCounts: Record<string, number>;
   onBackToBuilder: () => void;
   onOpenCode: () => void;
+  onOpenImport: () => void;
   onClear: () => void;
   onIncrement: (card: Card) => void;
   onDecrement: (card: Card) => void;
-  onRemove: (card: Card) => void;
   onOpenCard: (card: Card) => void;
 }
 
 const MAX_DECK_SIZE = 40;
-const TYPE_ORDER = ['unit', 'support', 'building', 'field'];
 
 export function DeckView({
   entries,
@@ -35,31 +35,21 @@ export function DeckView({
   typeCounts,
   onBackToBuilder,
   onOpenCode,
+  onOpenImport,
   onClear,
   onIncrement,
   onDecrement,
-  onRemove,
   onOpenCard,
 }: DeckViewProps) {
   const progress = Math.min(100, (total / MAX_DECK_SIZE) * 100);
   const overLimit = total > MAX_DECK_SIZE;
   const complete = total === MAX_DECK_SIZE;
 
-  const grouped = new Map<string, DeckCardEntry[]>();
-  for (const entry of entries) {
-    const list = grouped.get(entry.card.type) ?? [];
-    list.push(entry);
-    grouped.set(entry.card.type, list);
-  }
-
-  const orderedTypes = [
-    ...TYPE_ORDER.filter((type) => grouped.has(type)),
-    ...[...grouped.keys()].filter((type) => !TYPE_ORDER.includes(type)).sort(),
-  ];
+  const visibleCopies = entries.reduce((sum, entry) => sum + entry.count, 0);
 
   return (
     <div className="deck-view">
-      <section className={`deck-hero ${overLimit ? 'is-over' : complete ? 'is-complete' : ''}`}>
+      <header className={`deck-hero ${overLimit ? 'is-over' : complete ? 'is-complete' : ''}`}>
         <div className="deck-hero-main">
           <span className="eyebrow">Deck workbench</span>
           <div className="deck-hero-title-row">
@@ -122,6 +112,10 @@ export function DeckView({
             <ArrowLeft size={15} />
             Add cards
           </button>
+          <button type="button" className="ghost-button" onClick={onOpenImport}>
+            <Upload size={15} />
+            Import code
+          </button>
           <button type="button" className="primary-button" onClick={onOpenCode} disabled={total === 0}>
             <ClipboardList size={15} />
             Generate code
@@ -136,9 +130,9 @@ export function DeckView({
             Clear
           </button>
         </div>
-      </section>
+      </header>
 
-      {entries.length === 0 ? (
+      {total === 0 ? (
         <section className="deck-view-empty">
           <div className="empty-icon large">
             <Layers size={30} />
@@ -151,36 +145,32 @@ export function DeckView({
           </button>
         </section>
       ) : (
-        <div className="deck-sections">
-          {orderedTypes.map((type) => {
-            const typeEntries = grouped.get(type) ?? [];
-            const typeTotal = typeEntries.reduce((sum, entry) => sum + entry.count, 0);
-            return (
-              <section className="deck-section" key={type}>
-                <div className="deck-section-header">
-                  <div>
-                    <h3>{titleCase(type)}s</h3>
-                    <p>{pluralize(typeTotal, 'card')}</p>
-                  </div>
-                  <span className="section-rule" />
-                </div>
-                <div className="deck-detail-grid">
-                  {typeEntries.map((entry) => (
-                    <DeckRow
-                      key={entry.card.id}
-                      entry={entry}
-                      variant="detail"
-                      onOpen={onOpenCard}
-                      onIncrement={onIncrement}
-                      onDecrement={onDecrement}
-                      onRemove={onRemove}
-                    />
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </div>
+        <section className="deck-summary" aria-label="Deck summary">
+          <div className="deck-summary-head">
+            <div>
+              <span className="eyebrow">Virtual deck</span>
+              <h3>All deck cards</h3>
+            </div>
+            <span className="deck-summary-meta">
+              {entries.length} unique · {visibleCopies} {visibleCopies === 1 ? 'copy' : 'copies'}
+            </span>
+          </div>
+
+          <div className="deck-summary-scroll">
+            <div className="deck-summary-grid">
+              {entries.map((entry) => (
+                <DeckStack
+                  key={entry.card.id}
+                  card={entry.card}
+                  count={entry.count}
+                  onOpen={onOpenCard}
+                  onAdd={onIncrement}
+                  onDecrement={onDecrement}
+                />
+              ))}
+            </div>
+          </div>
+        </section>
       )}
     </div>
   );

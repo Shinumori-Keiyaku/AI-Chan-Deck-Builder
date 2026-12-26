@@ -3,15 +3,20 @@ import {
   Layers,
   LayoutGrid,
   Loader2,
+  Minus,
+  Plus,
   RefreshCw,
-  Search,
   Sparkles,
+  Upload,
   WifiOff,
-  X,
 } from 'lucide-react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import type { SyncStatus, TabKey } from '../types';
 import { relativeTime } from '../lib/format';
 import { formatVersionLabel } from '../lib/sheet';
+
+const MIN_COLUMNS = 5;
+const MAX_COLUMNS = 8;
 
 interface HeaderProps {
   tab: TabKey;
@@ -23,9 +28,12 @@ interface HeaderProps {
   cardCount: number;
   tokenCount: number;
   error: string | null;
-  searchQuery: string;
-  onSearchChange: (value: string) => void;
   onRefresh: () => void;
+  onOpenImport?: () => void;
+  columns: number;
+  onColumnsChange: (value: number) => void;
+  showColumns?: boolean;
+  toolbar?: ReactNode;
 }
 
 function statusCopy(status: SyncStatus, versionLabel: string | null): { title: string; detail: string } {
@@ -56,17 +64,37 @@ export function Header({
   cardCount,
   tokenCount,
   error,
-  searchQuery,
-  onSearchChange,
   onRefresh,
+  onOpenImport,
+  columns,
+  onColumnsChange,
+  showColumns = true,
+  toolbar,
 }: HeaderProps) {
   const copy = statusCopy(status, versionLabel);
   const busy = status === 'checking' || status === 'updating';
   const StatusIcon =
     status === 'offline' ? WifiOff : status === 'error' ? AlertTriangle : null;
 
+  const headerRef = useRef<HTMLElement | null>(null);
+
+  // Publish the real height of the sticky header (incl. the integrated filter
+  // toolbar) as --header-h so sticky panels below it (e.g. the deck panel) can
+  // stop right underneath it instead of sliding under it while scrolling.
+  useEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    const update = () => {
+      document.documentElement.style.setProperty('--header-h', `${header.offsetHeight}px`);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
   return (
-    <header className="topbar">
+    <header className="topbar" ref={headerRef}>
       <div className="topbar-inner">
         <div className="brand">
           <div className="logo-mark" aria-hidden="true">
@@ -91,15 +119,6 @@ export function Header({
           </button>
           <button
             type="button"
-            className={tab === 'tokens' ? 'is-active' : ''}
-            onClick={() => onTabChange('tokens')}
-          >
-            <Sparkles size={16} />
-            Token
-            <span className="tab-count">{tokenCount}</span>
-          </button>
-          <button
-            type="button"
             className={tab === 'deck' ? 'is-active' : ''}
             onClick={() => onTabChange('deck')}
           >
@@ -107,34 +126,43 @@ export function Header({
             Deck
             <span className="tab-count">{deckTotal}</span>
           </button>
+          <button
+            type="button"
+            className={tab === 'tokens' ? 'is-active' : ''}
+            onClick={() => onTabChange('tokens')}
+          >
+            <Sparkles size={16} />
+            Token
+            <span className="tab-count">{tokenCount}</span>
+          </button>
         </nav>
 
-        <div className="header-search">
-          <label className="search-field">
-            <Search size={18} />
-            <input
-              id="card-search"
-              type="search"
-              value={searchQuery}
-              onChange={(event) => onSearchChange(event.target.value)}
-              placeholder="Search names, effects, groups, destinations…"
-              autoComplete="off"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="search-clear"
-                onClick={() => onSearchChange('')}
-                aria-label="Clear search"
-              >
-                <X size={15} />
-              </button>
-            )}
-            <kbd>/</kbd>
-          </label>
-        </div>
-
         <div className="topbar-actions">
+          {showColumns && (
+            <div className="grid-size-control" title="Card grid columns">
+              <span className="grid-size-label">Columns</span>
+              <div className="grid-size-stepper">
+                <button
+                  type="button"
+                  onClick={() => onColumnsChange(Math.max(MIN_COLUMNS, columns - 1))}
+                  disabled={columns <= MIN_COLUMNS}
+                  aria-label="Show fewer columns"
+                >
+                  <Minus size={11} />
+                </button>
+                <span>{columns}</span>
+                <button
+                  type="button"
+                  onClick={() => onColumnsChange(Math.min(MAX_COLUMNS, columns + 1))}
+                  disabled={columns >= MAX_COLUMNS}
+                  aria-label="Show more columns"
+                >
+                  <Plus size={11} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div
             className={`sync-pill status-${status}`}
             title={error ?? `${copy.title}. Last checked ${relativeTime(lastChecked)}.`}
@@ -154,6 +182,18 @@ export function Header({
             </span>
           </div>
 
+          {onOpenImport && (
+            <button
+              type="button"
+              className="icon-button import-button"
+              onClick={onOpenImport}
+              title="Import a deck code"
+              aria-label="Import a deck code"
+            >
+              <Upload size={17} />
+            </button>
+          )}
+
           <button
             type="button"
             className="icon-button refresh-button"
@@ -166,6 +206,8 @@ export function Header({
           </button>
         </div>
       </div>
+
+      {toolbar && <div className="topbar-filter">{toolbar}</div>}
     </header>
   );
 }

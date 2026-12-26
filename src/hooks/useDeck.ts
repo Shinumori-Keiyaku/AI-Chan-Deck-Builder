@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Card } from '../types';
 
 const STORAGE_KEY = 'deckforge.deck.v1';
@@ -63,15 +63,36 @@ export interface DeckCardEntry {
 export interface AddCardResult {
   ok: boolean;
   message?: string;
+  /** Deck size after a successful add. */
+  total?: number;
 }
+
+const SAVE_DEBOUNCE_MS = 400;
 
 export function useDeck(cards: Card[] | undefined) {
   const [counts, setCounts] = useState<Record<number, number>>(() => loadDeckCounts());
 
+  // Mirror of `counts` that is always up to date, so every mutator below can be
+  // referentially stable (no `counts` dependency). That keeps the memoized card
+  // grid from re-rendering every tile on each +/- click.
+  const countsRef = useRef(counts);
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+
+  const update = useCallback(
+    (producer: (previous: Record<number, number>) => Record<number, number>) => {
+      const next = producer(countsRef.current);
+      if (next === countsRef.current) return;
+      countsRef.current = next;
+      setCounts(next);
+    },
+    [],
+  );
+
   useEffect(() => {
     if (!cards || cards.length === 0) return;
     const availableIds = new Set(cards.map((card) => card.id));
-    setCounts((previous) => {
+    update((previous) => {
       let changed = false;
       const next: Record<number, number> = {};
       for (const [id, count] of Object.entries(previous)) {
@@ -83,15 +104,33 @@ export function useDeck(cards: Card[] | undefined) {
       }
       return changed ? next : previous;
     });
-  }, [cards]);
+  }, [cards, update]);
 
+  // Persisting serialises the deck and builds a lookup over every card, so keep
+  // it out of the click handler: debounce it, and flush when the page goes away.
   useEffect(() => {
-    saveDeckCounts(counts, cards ?? []);
+    const flush = () => saveDeckCounts(countsRef.current, cardsRef.current ?? []);
+    const timer = window.setTimeout(flush, SAVE_DEBOUNCE_MS);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', flush);
+
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', flush);
+    };
   }, [counts, cards]);
 
+  const cardById = useMemo(
+    () => new Map((cards ?? []).map((card) => [card.id, card])),
+    [cards],
+  );
+
   const deckCards = useMemo<DeckCardEntry[]>(() => {
-    if (!cards) return [];
-    const cardById = new Map(cards.map((card) => [card.id, card]));
     return Object.entries(counts)
       .map(([id, count]) => {
         const card = cardById.get(Number(id));
@@ -99,7 +138,7 @@ export function useDeck(cards: Card[] | undefined) {
       })
       .filter((entry): entry is DeckCardEntry => Boolean(entry))
       .sort((a, b) => a.card.id - b.card.id);
-  }, [cards, counts]);
+  }, [cardById, counts]);
 
   const total = useMemo(
     () => deckCards.reduce((sum, entry) => sum + entry.count, 0),
@@ -127,26 +166,28 @@ export function useDeck(cards: Card[] | undefined) {
         return { ok: false, message: 'Token cards cannot be added to a deck.' };
       }
 
-      if ((counts[card.id] ?? 0) >= 3) {
+      if ((countsRef.current[card.id] ?? 0) >= 3) {
         return { ok: false, message: 'Maximum 3 copies of a card.' };
       }
 
-      setCounts((previous) => {
+      update((previous) => {
         const current = previous[card.id] ?? 0;
         if (current >= 3) return previous;
         return { ...previous, [card.id]: current + 1 };
       });
 
-      return { ok: true };
+      const nextTotal = Object.values(countsRef.current).reduce((sum, count) => sum + count, 0);
+      return { ok: true, total: nextTotal };
     },
-    [counts],
+    [update],
   );
 
-  const increment = useCallback((card: Card) => addCard(card), [addCard]);
+  const increment = addCard;
 
   const decrement = useCallback((card: Card) => {
-    setCounts((previous) => {
+    update((previous) => {
       const current = previous[card.id] ?? 0;
+      if (current === 0) return previous;
       if (current <= 1) {
         const next = { ...previous };
         delete next[card.id];
@@ -154,31 +195,32 @@ export function useDeck(cards: Card[] | undefined) {
       }
       return { ...previous, [card.id]: current - 1 };
     });
-  }, []);
+  }, [update]);
 
   const removeCard = useCallback((card: Card) => {
-    setCounts((previous) => {
+    update((previous) => {
       if (!(card.id in previous)) return previous;
       const next = { ...previous };
       delete next[card.id];
       return next;
     });
-  }, []);
+  }, [update]);
 
   const setCardCount = useCallback((card: Card, value: number) => {
     const nextValue = Math.max(0, Math.min(3, Math.floor(value)));
-    setCounts((previous) => {
+    update((previous) => {
       if (nextValue === 0) {
         if (!(card.id in previous)) return previous;
         const next = { ...previous };
         delete next[card.id];
         return next;
       }
+      if (previous[card.id] === nextValue) return previous;
       return { ...previous, [card.id]: nextValue };
     });
-  }, []);
+  }, [update]);
 
-  const clearDeck = useCallback(() => setCounts({}), []);
+  const clearDeck = useCallback(() => update(() => ({})), [update]);
 
   const replaceDeck = useCallback((nextCounts: Record<number, number>) => {
     const cleaned: Record<number, number> = {};
@@ -188,8 +230,8 @@ export function useDeck(cards: Card[] | undefined) {
         cleaned[numericId] = Math.min(3, Math.floor(count));
       }
     }
-    setCounts(cleaned);
-  }, []);
+    update(() => cleaned);
+  }, [update]);
 
   // Keep a referentially stable API object so that memoized consumers
   // (e.g. the memoized CardTile grid) are not re-rendered when unrelated

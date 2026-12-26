@@ -33,7 +33,7 @@ export function DeckRow({
       >
         <Minus size={13} />
       </button>
-      <span>{count}</span>
+      <span className="deck-row-quantity">{count}</span>
       <button
         type="button"
         onClick={() => onIncrement(card)}

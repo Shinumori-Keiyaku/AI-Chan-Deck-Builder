@@ -58,15 +58,17 @@ Deckable cards receive a 1-based sequence ID from their row in `N` (`N1` = `1`).
 4. If it differs, fetch `N:P`, parse cards, tokens, groups, and effects, save the snapshot locally, and replace the UI data.
 5. If Google Sheets cannot be reached, the saved snapshot remains usable and the app shows an offline-copy notice.
 
-The refresh button repeats this check on demand.
+This check runs automatically when the site opens, and again when the tab becomes
+visible or the page is restored from the browser cache (throttled to once every
+30 seconds). The refresh button repeats it on demand.
 
 ## Deck building
 
 - Up to 3 copies of a deckable card.
 - The standard deck size is 40. The builder allows going over 40 while experimenting and clearly marks the deck as over the limit.
 - Deck state is saved in `localStorage` (`deckforge.deck.v1`).
-- **Builder** tab: search names/effects/groups/destinations, filter by card type or group, sort by ID/name/group/type, and add cards.
-- **Deck** tab: inspect the full deck and add or remove cards with the same controls.
+- **Builder** tab: search names/effects/groups/destinations, stack filters for type, group, total cost, regular cost, gold cost, ATK, or HP, sort by ID/name/group/type, and add cards. Filters appear as removable chips; numeric filters add an operator and value before you click **Add filter**.
+- **Deck** tab: a virtual deck summary in a fixed 5-column grid, independent of the builder's column setting and not split by card type. Each unique card occupies a slightly portrait cell; the first copy sits upright and the 2nd/3rd copies unfold to the left at 8° and 16°. Hovering a card field shows a − / count / + control for changing copies. Click a card to inspect it. Toolbar search and filters do not affect this summary — it always shows every card in the deck (sorting still applies).
 
 ### Destination chains
 
@@ -82,7 +84,12 @@ Copies are grouped by count, then each group is a run of `Z` markers followed by
 
 Example: `Z0510A1ZZB2ZZZ42` means one copy of `05`, `10`, and `A1`; two copies of `B2`; and three copies of `42`.
 
-The code dialog can both generate and load codes. Card IDs are positional, so a sheet reorder can change what an old code points to.
+The deck code dialog has **Generate** and **Import** tabs:
+
+- The **Generate** tab shows the current deck's code and a copy button.
+- The **Import** tab accepts a pasted code and replaces the current deck with the cards it contains. Unknown or malformed card codes are reported before anything is changed.
+
+Import is available even with an empty deck. Open it from the import icon in the header (always visible), the import button in the builder's deck panel, or **Import code** on the Deck tab. Card IDs are positional, so a sheet reorder can change what an old code points to.
 
 ## Build
 
@@ -95,6 +102,11 @@ npm run preview
 The production build is written to `dist/`.
 
 ## Deploy to GitHub Pages
+
+**One click (Windows):** double-click `deploy.bat`. It builds the site, pushes it
+to the `gh-pages` branch, and opens the live site in your browser.
+
+Or manually:
 
 ```bash
 npm run deploy

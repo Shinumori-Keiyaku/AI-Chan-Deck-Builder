@@ -33,10 +33,6 @@ export const CardTile = memo(function CardTile({
       </button>
 
       <div className="card-tile-body">
-        <button type="button" className="card-name" onClick={() => onOpen(card)}>
-          {card.name}
-        </button>
-
         <div
           className={`quantity-control card-quantity count-${count}`}
           aria-label={`${card.name} copies`}
